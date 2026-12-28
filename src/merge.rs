@@ -1,7 +1,6 @@
-use flate2::{Compression, bufread::MultiGzDecoder, write::GzEncoder};
 use std::{
     fs::File,
-    io::{self, BufRead, BufReader, BufWriter, Read, Write},
+    io::{self, BufWriter, Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed},
 };
@@ -31,6 +30,26 @@ impl Format {
         };
         (base.ends_with(".fq") || base.ends_with(".fastq")).then_some(format)
     }
+
+    pub fn validate_output(self, path: &Path) -> Result<(), &'static str> {
+        if Self::from_path(path) == Some(self) {
+            return Ok(());
+        }
+        Err(match self {
+            Self::Plain => "Use .fq or .fastq for plain output.",
+            Self::Gzip => "Use .fq.gz or .fastq.gz for gzip output.",
+        })
+    }
+
+    fn check_header(self, bytes: &[u8]) -> io::Result<()> {
+        match (self, bytes) {
+            (Self::Plain, [0x1f, 0x8b, ..]) => Err(io::Error::other("Gzip data needs a .gz extension")),
+            (Self::Plain, _) => Ok(()),
+            // Minimum member size: 10 header bytes, 2 deflate bytes and 8 trailer bytes.
+            (Self::Gzip, [0x1f, 0x8b, 8, flags, ..]) if flags & 0xe0 == 0 && bytes.len() >= 20 => Ok(()),
+            (Self::Gzip, _) => Err(io::Error::other("Invalid gzip header or incomplete gzip file")),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -52,6 +71,13 @@ impl Input {
     }
 }
 
+pub fn validate_inputs(inputs: &[Input]) -> Result<(), &'static str> {
+    if inputs.windows(2).any(|pair| pair[0].format != pair[1].format) {
+        return Err("Choose either all plain files or all gzip files.");
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub struct Progress {
     pub file_index: AtomicUsize,
@@ -68,53 +94,34 @@ impl Progress {
     }
 }
 
-// Count bytes on disk before decompression so the total matches the file list.
-struct CountedFile<'a> {
-    file: File,
-    progress: &'a Progress,
-}
-
-impl Read for CountedFile<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = self.file.read(buf)?;
-        self.progress.bytes_read.fetch_add(n as u64, Relaxed);
-        Ok(n)
-    }
-}
-
 fn concatenate(inputs: &[Input], writer: &mut dyn Write, progress: &Progress) -> io::Result<()> {
-    let mut buf = vec![0; BUFFER_SIZE];
+    let mut buf = Vec::with_capacity(BUFFER_SIZE);
     let mut needs_newline = false;
     for (index, input) in inputs.iter().enumerate() {
         progress.check_cancelled()?;
         progress.file_index.store(index, Relaxed);
         let read_error = |err| io::Error::other(format!("Cannot read {}: {err}", input.path.display()));
-        let file = File::open(&input.path).map_err(read_error)?;
-        let mut raw = BufReader::with_capacity(BUFFER_SIZE, CountedFile { file, progress });
-        let mut source: Box<dyn Read + '_> = match input.format {
-            Format::Gzip => Box::new(MultiGzDecoder::new(raw)),
-            Format::Plain => {
-                if raw.fill_buf().map_err(read_error)?.starts_with(&[0x1f, 0x8b]) {
-                    return Err(read_error(io::Error::other("Gzip data needs a .gz extension")));
-                }
-                Box::new(raw)
-            }
-        };
+        let mut file = File::open(&input.path).map_err(read_error)?;
 
-        // Insert a separator only between nonempty files, never between chunks.
+        // Gzip members concatenate verbatim. Only plain files can need a separator.
         let mut first_chunk = true;
         loop {
             progress.check_cancelled()?;
-            let n = source.read(&mut buf).map_err(read_error)?;
-            if n == 0 {
+            buf.clear();
+            (&mut file).take(BUFFER_SIZE as u64).read_to_end(&mut buf).map_err(read_error)?;
+            if first_chunk {
+                input.format.check_header(&buf).map_err(read_error)?;
+            }
+            if buf.is_empty() {
                 break;
             }
             if first_chunk && needs_newline {
                 writer.write_all(b"\n")?;
             }
             first_chunk = false;
-            writer.write_all(&buf[..n])?;
-            needs_newline = buf[n - 1] != b'\n';
+            writer.write_all(&buf)?;
+            progress.bytes_read.fetch_add(buf.len() as u64, Relaxed);
+            needs_newline = input.format == Format::Plain && !buf.ends_with(b"\n");
         }
     }
     Ok(())
@@ -124,8 +131,8 @@ pub fn merge(inputs: &[Input], output: &Path, progress: &Progress) -> io::Result
     if inputs.len() < 2 {
         return Err(io::Error::other("Add at least two FASTQ files"));
     }
-    let format = Format::from_path(output)
-        .ok_or_else(|| io::Error::other("Use .fq, .fastq, .fq.gz or .fastq.gz for the output"))?;
+    validate_inputs(inputs).map_err(io::Error::other)?;
+    inputs[0].format.validate_output(output).map_err(io::Error::other)?;
     let exists = || io::Error::other("Output already exists. Choose a new file name.");
     if output.try_exists()? {
         return Err(exists());
@@ -138,14 +145,7 @@ pub fn merge(inputs: &[Input], output: &Path, progress: &Progress) -> io::Result
         .map_err(|err| io::Error::other(format!("Cannot create {}: {err}", output.display())))?;
     {
         let mut writer = BufWriter::with_capacity(BUFFER_SIZE, temp.as_file_mut());
-        match format {
-            Format::Plain => concatenate(inputs, &mut writer, progress)?,
-            Format::Gzip => {
-                let mut gzip = GzEncoder::new(&mut writer, Compression::fast());
-                concatenate(inputs, &mut gzip, progress)?;
-                gzip.finish()?;
-            }
-        }
+        concatenate(inputs, &mut writer, progress)?;
         writer.flush()?;
     }
     progress.check_cancelled()?;

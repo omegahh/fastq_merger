@@ -218,7 +218,7 @@ impl Merger {
         painter.text(
             center + vec2(0.0, 60.0),
             Align2::CENTER_CENTER,
-            ".fq    ·    .fastq    ·    .fq.gz    ·    .fastq.gz",
+            "All plain (.fq, .fastq)   or   all gzip (.fq.gz, .fastq.gz)",
             FontId::proportional(14.0),
             MUTED,
         );
@@ -275,16 +275,18 @@ impl Merger {
             row(ui, 28.0, |ui| {
                 ui.label(RichText::new("Output file").font(heading(16.0)));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let format = Format::from_path(Path::new(&self.output));
-                    let mut gzip = format == Some(Format::Gzip);
-                    let checkbox = egui::Checkbox::new(&mut gzip, "Compress with gzip");
-                    if ui.add_enabled(format.is_some(), checkbox).on_hover_text("Adds or removes .gz").changed() {
-                        if gzip {
-                            self.output.push_str(".gz");
-                        } else {
-                            self.output.truncate(self.output.len() - 3);
+                    match self.inputs.first().map(|file| file.format) {
+                        Some(Format::Gzip) => {
+                            ui.label(RichText::new("Gzip · original compression").color(MUTED)).on_hover_text(
+                                "Copies gzip members as-is. Each input should end with a line break when decompressed.",
+                            );
                         }
-                        self.status = Status::Idle;
+                        Some(Format::Plain) => {
+                            ui.label(RichText::new("Plain FASTQ").color(MUTED));
+                        }
+                        None => {
+                            ui.label(RichText::new("Matches input files").color(MUTED));
+                        }
                     }
                 });
             });
@@ -338,15 +340,18 @@ impl Merger {
                 }
                 return;
             }
-            let valid = Format::from_path(Path::new(&self.output)).is_some();
-            let ready = self.inputs.len() >= 2 && valid && !matches!(self.status, Status::Done);
+            let output_error =
+                self.inputs.first().and_then(|file| file.format.validate_output(Path::new(&self.output)).err());
+            let ready = self.inputs.len() >= 2 && output_error.is_none() && !matches!(self.status, Status::Done);
             let (text, color) = match &self.status {
                 Status::Error(err) => (err.as_str(), RED),
                 Status::Done => ("Merge complete. Your file is ready.", GREEN),
                 Status::Cancelled => ("Merge cancelled.", MUTED),
                 Status::Idle if self.inputs.len() < 2 => ("Add at least two files to merge.", MUTED),
-                Status::Idle if !valid => ("Use .fq, .fastq, .fq.gz or .fastq.gz for the output.", RED),
-                Status::Idle => ("Ready to merge", GREEN),
+                Status::Idle => match output_error {
+                    Some(err) => (err, RED),
+                    None => ("Ready to merge", GREEN),
+                },
             };
             let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
             ui.painter().circle_filled(dot.center(), 4.0, color);

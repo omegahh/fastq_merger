@@ -81,6 +81,7 @@ enum Status {
 impl Merger {
     fn add_files(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
         self.status = Status::Idle;
+        let previous_len = self.inputs.len();
         for path in paths {
             if self.inputs.iter().any(|file| file.path == path) {
                 continue;
@@ -89,6 +90,11 @@ impl Merger {
                 Ok(input) => self.inputs.push(input),
                 Err(err) => self.status = Status::Error(format!("Skipped {}: {err}", path.display())),
             }
+        }
+        if let Err(err) = merge::validate_inputs(&self.inputs) {
+            self.inputs.truncate(previous_len);
+            self.status = Status::Error(err.into());
+            return;
         }
         if self.output.is_empty()
             && let Some(first) = self.inputs.first()
@@ -105,10 +111,15 @@ impl Merger {
     }
 
     fn choose_inputs(&mut self, frame: &eframe::Frame) {
+        let extensions: &[&str] = match self.inputs.first().map(|file| file.format) {
+            Some(Format::Plain) => &["fq", "fastq"],
+            Some(Format::Gzip) => &["fq.gz", "fastq.gz"],
+            None => &["fq", "fastq", "fq.gz", "fastq.gz"],
+        };
         if let Some(paths) = rfd::FileDialog::new()
             .set_parent(frame)
             .set_title("Add FASTQ files")
-            .add_filter("FASTQ files", &["fq", "fastq", "fq.gz", "fastq.gz"])
+            .add_filter("FASTQ files", extensions)
             .pick_files()
         {
             self.add_files(paths);
@@ -117,11 +128,15 @@ impl Merger {
 
     fn choose_output(&mut self, frame: &eframe::Frame) {
         let current = Path::new(&self.output);
-        let format = Format::from_path(current).unwrap_or(Format::Plain);
-        let mut dialog = rfd::FileDialog::new()
-            .set_parent(frame)
-            .set_title("Choose a new output file")
-            .set_file_name(current.file_name().and_then(|s| s.to_str()).unwrap_or("merged.fastq"));
+        let format =
+            self.inputs.first().map(|file| file.format).or_else(|| Format::from_path(current)).unwrap_or(Format::Plain);
+        let name = current
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|_| format.validate_output(current).is_ok())
+            .map_or_else(|| format!("merged{}", format.suffix()), str::to_owned);
+        let mut dialog =
+            rfd::FileDialog::new().set_parent(frame).set_title("Choose a new output file").set_file_name(name);
         if let Some(folder) = current.parent() {
             dialog = dialog.set_directory(folder);
         }
@@ -187,7 +202,7 @@ mod tests {
     fn selection_keeps_order_ignores_duplicates_and_suggests_an_unused_name() {
         let dir = tempfile::tempdir().unwrap();
         let first = dir.path().join("z.fq.gz");
-        let second = dir.path().join("a.fastq");
+        let second = dir.path().join("a.fastq.gz");
         for path in [&first, &second, &dir.path().join("merged.fastq.gz")] {
             std::fs::write(path, []).unwrap();
         }
@@ -197,5 +212,29 @@ mod tests {
         assert_eq!(app.inputs[0].path, first);
         assert_eq!(app.inputs[1].path, second);
         assert_eq!(Path::new(&app.output), dir.path().join("merged_2.fastq.gz"));
+    }
+
+    #[test]
+    fn mixed_selections_leave_the_existing_queue_and_output_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.fq");
+        let plain = dir.path().join("next.fastq");
+        let gzip = dir.path().join("other.fastq.gz");
+        for path in [&first, &plain, &gzip] {
+            std::fs::write(path, []).unwrap();
+        }
+        let mut app = Merger::new(&egui::Context::default());
+        app.add_files([gzip.clone(), plain.clone()]);
+        assert!(matches!(app.status, Status::Error(_)));
+        assert!(app.inputs.is_empty());
+        assert!(app.output.is_empty());
+
+        app.add_files([first.clone()]);
+        let output = app.output.clone();
+        app.add_files([plain, gzip]);
+        assert!(matches!(app.status, Status::Error(_)));
+        assert_eq!(app.inputs.len(), 1);
+        assert_eq!(app.inputs[0].path, first);
+        assert_eq!(app.output, output);
     }
 }
