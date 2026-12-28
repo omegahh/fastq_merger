@@ -1,16 +1,23 @@
 [package]
 name = "fastq_merger"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
 description = "Merge plain or gzipped FASTQ files in a desktop window"
 
 [dependencies]
-eframe = { version = "0.38.1", default-features = false, features = ["clipboard", "default_fonts", "glow", "system_fonts", "x11"] }
+eframe = { version = "0.38.1", default-features = false, features = ["clipboard", "default_fonts", "system_fonts", "wgpu_no_default_features", "x11"] }
 flate2 = "1.1"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 tempfile = "3.27"
+
+# Avoid linking the OpenGL backend on machines with only the Windows basic display driver.
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["dx12", "vulkan"] }
+
+[target.'cfg(not(windows))'.dependencies]
+wgpu = "30"
 
 [profile.release]
 strip = true

@@ -1,6 +1,6 @@
 # FASTQ Merger
 
-Open `fastq_merger.exe` on 64-bit Windows 10 or 11. The executable runs on its own. It uses the system OpenGL driver and processes files locally.
+Open `fastq_merger.exe` on 64-bit Windows 10 or 11. The executable runs on its own and processes files locally.
 
 1. Click **Add files** or press **Ctrl+O**. You can also drop files onto the window or the executable.
 2. Select at least two files. You can mix `.fq`, `.fastq`, `.fq.gz` and `.fastq.gz` in one merge.
@@ -15,6 +15,17 @@ The app concatenates the file contents in order. It inserts a line break between
 Files are streamed in chunks. A gzip input can contain multiple members. A gzip output is written as a single stream. Allow enough space in the destination folder for the complete result, especially when writing plain FASTQ from compressed inputs.
 
 Existing files are never overwritten. The app writes to a temporary file in the destination folder and moves it into place after a successful merge. Errors and cancellations discard the temporary file.
+
+## Windows graphics compatibility
+
+If you see `egui_glow requires OpenGL 2.0+`, replace the old executable with version 1.0.1 or later. The Windows build uses Vulkan or Direct3D 12 through `wgpu` and no longer requires OpenGL. Direct3D 12 can use Microsoft's WARP software renderer when a compatible GPU is unavailable.
+
+If a Vulkan driver causes startup problems, you can try Direct3D 12 for the current PowerShell session.
+
+```powershell
+$env:WGPU_BACKEND = "dx12"
+.\fastq_merger.exe
+```
 
 ## Build from source
 
@@ -37,13 +48,13 @@ The GUI uses `eframe` and `rfd`. The merger uses `flate2` for gzip and `tempfile
 
 ## Windows CI and releases
 
-The [Windows CI workflow](.github/workflows/ci.yml) runs on branch pushes, pull requests, manual runs and version tags. It checks formatting, runs Clippy and the tests, and builds an optimized Windows x64 executable with the Explorer icon. Each successful build provides a `fastq_merger-windows-x64` ZIP under **Actions → Windows CI → Artifacts**.
+The [Windows CI workflow](.github/workflows/ci.yml) runs on branch pushes, pull requests, manual runs and version tags. It checks formatting, runs Clippy and the tests, and builds an optimized Windows x64 executable with the Explorer icon. It checks that the app opens with Direct3D 12 before uploading the `fastq_merger-windows-x64` ZIP under **Actions → Windows CI → Artifacts**.
 
-To publish a [GitHub Release](https://github.com/omegahh/fastq_merger/releases), push a tag in the form `vMAJOR.MINOR.PATCH` on the commit you want to release. For example, for version 1.0.0, run
+To publish a [GitHub Release](https://github.com/omegahh/fastq_merger/releases), push a tag in the form `vMAJOR.MINOR.PATCH` on the commit you want to release. For example, for version 1.0.1, run
 
 ```sh
-git tag v1.0.0
-git push origin v1.0.0
+git tag v1.0.1
+git push origin v1.0.1
 ```
 
 After the Windows build succeeds, the release job publishes `fastq_merger.exe`, `fastq_merger-windows-x64.zip` and `SHA256SUMS.txt`. Only this job has permission to publish. It uses the built-in GitHub Actions token.

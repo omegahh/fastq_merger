@@ -15,8 +15,9 @@ use std::{
 const TITLE: &str = "FASTQ Merger";
 const LOGO: &[u8] = include_bytes!("../assets/mark.png");
 
-fn main() {
-    let options = eframe::NativeOptions {
+fn native_options() -> eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([760.0, 592.0])
             .with_min_inner_size([580.0, 460.0])
@@ -24,9 +25,22 @@ fn main() {
             .with_icon(eframe::icon_data::from_png_bytes(LOGO).unwrap()),
         ..Default::default()
     };
+
+    if cfg!(windows)
+        && let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
+    {
+        // Keep wgpu's backend order (Vulkan, then DX12) instead of preferring a discrete GPU.
+        setup.power_preference = wgpu::PowerPreference::None;
+        // Use the system shader compiler so DX12 (including WARP) needs no extra DLLs.
+        setup.instance_descriptor.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
+    }
+    options
+}
+
+fn main() {
     let result = eframe::run_native(
         TITLE,
-        options,
+        native_options(),
         Box::new(|cc| {
             let mut app = Merger::new(&cc.egui_ctx);
             // Windows also lets users drop files directly onto the executable.
@@ -159,6 +173,15 @@ impl Drop for Merger {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_build_supports_direct3d_without_opengl() {
+        use wgpu::{Backends, Instance};
+        let enabled = Instance::enabled_backend_features();
+        assert!(enabled.contains(Backends::DX12 | Backends::VULKAN));
+        assert!(!enabled.contains(Backends::GL));
+    }
 
     #[test]
     fn selection_keeps_order_ignores_duplicates_and_suggests_an_unused_name() {

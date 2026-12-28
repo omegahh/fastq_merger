@@ -46,6 +46,30 @@ jobs:
       - name: Build release executable with the icon
         run: cargo rustc --locked --release --bin fastq_merger -- -C link-arg=target\app.res
 
+      - name: Check Windows startup with Direct3D 12
+        env:
+          WGPU_BACKEND: dx12
+        shell: pwsh
+        run: |
+          # eframe shows the main window only after rendering the first frame.
+          $app = Start-Process -FilePath .\target\release\fastq_merger.exe -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(30)
+            do {
+              Start-Sleep -Milliseconds 250
+              $app.Refresh()
+              if ($app.HasExited) { throw "Startup failed with exit code $($app.ExitCode)" }
+            } until ($app.MainWindowTitle -or (Get-Date) -ge $deadline)
+            if ($app.MainWindowTitle -ne 'FASTQ Merger') {
+              throw "Expected the main window, got '$($app.MainWindowTitle)'"
+            }
+          } finally {
+            if (!$app.HasExited) {
+              $null = $app.CloseMainWindow()
+              if (!$app.WaitForExit(5000)) { $app.Kill() }
+            }
+          }
+
       - name: Stage the portable app
         run: |
           New-Item -ItemType Directory -Path dist -Force
